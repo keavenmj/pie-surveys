@@ -6,6 +6,7 @@ window.FORM = {
   "pages": 6,
   "entries": {
     "Operator handle": "entry.199867433",
+    "Email": "entry.1075889059",
     "Hardware used": "entry.86003551",
     "Browser": "entry.985678887",
     "Total uptime": "entry.852960687",

@@ -49,9 +49,15 @@ main.wrap{padding-block:28px 60px}
 .q legend,.q>label.t{float:left;width:100%;padding:0;font-size:17px;color:var(--text);letter-spacing:.02em}
 .q legend+*,.q>label.t+*{clear:both}
 .help{display:block;margin:4px 0 12px;color:var(--dim);font-size:14px;max-width:66ch}
-input[type=text],textarea{width:100%;font:16px/1.5 var(--mono);color:var(--text);background:#02030a;border:1px solid var(--line2);padding:11px 12px;border-radius:0}
+input[type=text],input[type=email],textarea{width:100%;font:16px/1.5 var(--mono);color:var(--text);background:#02030a;border:1px solid var(--line2);padding:11px 12px;border-radius:0}
 textarea{min-height:120px;resize:vertical}
-input[type=text]:focus,textarea:focus{outline:2px solid var(--cyan);outline-offset:1px;box-shadow:0 0 14px rgba(41,230,255,.3)}
+input[type=text]:focus,input[type=email]:focus,textarea:focus{outline:2px solid var(--cyan);outline-offset:1px;box-shadow:0 0 14px rgba(41,230,255,.3)}
+.sublabel{display:block;margin:14px 0 6px;font-size:14px;color:var(--text)}
+input[aria-invalid=true]{border-color:var(--red)}
+.emsg{margin:10px 0 0;font-size:14px}.emsg:empty{display:none}
+.emsg.bad{color:var(--red)}.emsg.ok{color:var(--green)}.emsg.hint{color:var(--amber)}
+.emsg button{margin-left:6px;min-height:36px;padding:0 12px;font:14px var(--mono);color:#02030a;background:var(--amber);border:0;cursor:pointer}
+.emsg button:focus-visible{outline:2px solid var(--cyan);outline-offset:2px}
 .opts{display:grid;gap:8px}
 .opt{position:relative;display:flex;align-items:center;gap:12px;min-height:44px;padding:9px 12px;border:1px solid var(--line);cursor:pointer;background:rgba(2,3,10,.6)}
 .opt input{appearance:none;flex:none;width:18px;height:18px;margin:0;border:1px solid var(--line2);background:#02030a;display:grid;place-content:center}
@@ -136,6 +142,12 @@ footer{padding:0 0 40px;color:var(--dim);font-size:13px}
           "type": "text",
           "title": "Operator handle",
           "help": "Your name or a nickname, so feedback can be followed up. Optional."
+        },
+        {
+          "type": "text",
+          "title": "Email",
+          "help": "Optional. Only if you're open to a follow-up question or two. It's used for nothing else.",
+          "email": true
         },
         {
           "type": "cb",
@@ -511,6 +523,15 @@ function qHtml(q) {
   const help = q.help ? `<span class="help" id="${q.id}-h">${esc(q.help)}</span>` : '';
   const desc = q.help ? ` aria-describedby="${q.id}-h"` : '';
   const v = ans[q.id];
+  if (q.email) {
+    const c = ans[q.id + '__confirm'] || '';
+    const attrs = 'autocomplete="email" autocapitalize="off" spellcheck="false" inputmode="email"';
+    return `<div class="q" data-email="${q.id}"><label class="t" for="${q.id}">${esc(q.title)}</label>${help}` +
+      `<input type="email" id="${q.id}" data-q="${q.id}" value="${esc(v || '')}" ${attrs} aria-describedby="${q.help ? q.id + '-h ' : ''}${q.id}-m">` +
+      `<label class="sublabel" for="${q.id}-confirm">Type it again to confirm</label>` +
+      `<input type="email" id="${q.id}-confirm" data-confirm="${q.id}" value="${esc(c)}" ${attrs} aria-describedby="${q.id}-m">` +
+      `<p class="emsg" id="${q.id}-m" aria-live="polite"></p></div>`;
+  }
   if (q.type === 'text' || q.type === 'para') {
     const field = q.type === 'text'
       ? `<input type="text" id="${q.id}" data-q="${q.id}" value="${esc(v || '')}"${desc} autocomplete="off">`
@@ -564,6 +585,7 @@ function render(focus) {
     (last ? '<button type="submit" class="btn send" id="send">TRANSMIT</button>' : '<button type="button" class="btn go" data-go="1">NEXT</button>') +
     '</div><div id="err" class="err" role="alert" hidden></div></form>';
   renderBar();
+  for (const q of qs) if (q.email && q.si === step) showEmail(q);
   save();
   if (focus) { $('#main h2').focus({ preventScroll: true }); toSection(); }
 }
@@ -574,10 +596,99 @@ function toSection() {
   window.scrollTo({ top: $('header').offsetHeight, behavior: 'instant' });
 }
 
-function go(n) { step = Math.max(0, Math.min(secs.length - 1, n)); render(true); }
+function go(n) {
+  n = Math.max(0, Math.min(secs.length - 1, n));
+  if (n === step) return;
+  const b = emailBlocker(step);
+  if (b) return stopAtEmail(b);
+  step = n;
+  render(true);
+}
+
+// ── Email checks ──────────────────────────────────────────────────────
+// Optional field, so empty is fine. Otherwise: a plausible address, typed
+// the same way twice, plus a nudge when the domain looks like a typo of a
+// common provider (catches the same slip typed twice).
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@.]{2,}$/;
+const DOMAINS = ['gmail.com', 'googlemail.com', 'yahoo.com', 'ymail.com', 'hotmail.com', 'outlook.com', 'live.com', 'msn.com',
+  'icloud.com', 'me.com', 'mac.com', 'aol.com', 'proton.me', 'protonmail.com', 'hey.com', 'comcast.net', 'att.net', 'verizon.net'];
+const TLD_FIX = { con: 'com', cmo: 'com', cpm: 'com', comm: 'com', ocm: 'com', vom: 'com', xom: 'com', cm: 'com', om: 'com', nte: 'net', ent: 'net', ogr: 'org' };
+const emailTouched = new Set();
+function dist(a, b) {
+  const d = Array.from({ length: a.length + 1 }, (_, i) => [i]);
+  for (let j = 1; j <= b.length; j++) d[0][j] = j;
+  for (let i = 1; i <= a.length; i++) for (let j = 1; j <= b.length; j++) {
+    d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) d[i][j] = Math.min(d[i][j], d[i - 2][j - 2] + 1);
+  }
+  return d[a.length][b.length];
+}
+function suggestEmail(v) {
+  const at = v.lastIndexOf('@');
+  const user = v.slice(0, at), dom = v.slice(at + 1).toLowerCase();
+  if (DOMAINS.includes(dom)) return null;
+  let best = null, bd = 3;
+  for (const d of DOMAINS) { const k = dist(dom, d); if (k < bd) { bd = k; best = d; } }
+  if (best && bd <= 2) return user + '@' + best;
+  const dot = dom.lastIndexOf('.');
+  const tld = dom.slice(dot + 1);
+  if (dot > 0 && TLD_FIX[tld]) return user + '@' + dom.slice(0, dot + 1) + TLD_FIX[tld];
+  return null;
+}
+function emailCheck(q) {
+  const v = String(ans[q.id] || '').trim();
+  const c = String(ans[q.id + '__confirm'] || '').trim();
+  if (!v && !c) return { state: 'empty' };
+  if (!v) return { state: 'bad', msg: 'Enter your email in the first box too, or clear both boxes to skip it.', field: q.id };
+  if (!EMAIL_RE.test(v)) return { state: 'bad', msg: "That doesn't look like a complete email address yet, like name@example.com.", field: q.id };
+  if (!c) return { state: 'bad', msg: 'Type the same address in the second box to confirm it.', field: q.id + '-confirm' };
+  if (v.toLowerCase() !== c.toLowerCase()) return { state: 'bad', msg: "The two addresses don't match. Check both for a typo.", field: q.id + '-confirm' };
+  const fix = suggestEmail(v);
+  return fix ? { state: 'hint', msg: 'Did you mean ' + fix + '?', fix } : { state: 'ok', msg: 'Addresses match.' };
+}
+function showEmail(q) {
+  const m = document.getElementById(q.id + '-m');
+  if (!m) return;
+  const r = emailCheck(q);
+  const show = emailTouched.has(q.id) || r.state === 'ok' || r.state === 'hint';
+  const bad = show && r.state === 'bad';
+  m.className = 'emsg ' + (show ? r.state : '');
+  m.textContent = show && r.msg ? r.msg : '';
+  if (show && r.fix) {
+    const b = document.createElement('button');
+    b.type = 'button'; b.dataset.fixemail = q.id; b.dataset.value = r.fix; b.textContent = 'Use it';
+    m.append(b);
+  }
+  for (const id of [q.id, q.id + '-confirm']) {
+    const el = document.getElementById(id);
+    if (el) el.setAttribute('aria-invalid', bad && r.field === id ? 'true' : 'false');
+  }
+}
+// The first email question with a problem, so navigation can stop there.
+function emailBlocker(onlyStep) {
+  for (const q of qs) {
+    if (!q.email || (onlyStep != null && q.si !== onlyStep)) continue;
+    const r = emailCheck(q);
+    if (r.state === 'bad') return { q, r };
+  }
+  return null;
+}
+function stopAtEmail(b) {
+  emailTouched.add(b.q.id);
+  if (b.q.si !== step) { step = b.q.si; render(true); }
+  showEmail(b.q);
+  const el = document.getElementById(b.r.field);
+  if (el) { el.focus({ preventScroll: true }); el.scrollIntoView({ block: 'center' }); }
+}
 
 function onInput(e) {
   const el = e.target;
+  if (el.dataset.confirm) {
+    ans[el.dataset.confirm + '__confirm'] = el.value;
+    showEmail(qs.find((x) => x.id === el.dataset.confirm));
+    save();
+    return;
+  }
   const id = el.dataset.q;
   if (!id) return;
   const q = qs.find((x) => x.id === id);
@@ -594,6 +705,7 @@ function onInput(e) {
     if (el === otherBox && otherBox.checked) otherText.focus();
     ans[id] = { sel, other: otherBox && otherBox.checked ? otherText.value : '' };
   }
+  if (q.email) showEmail(q);
   const clr = $(`[data-clear="${id}"]`);
   if (clr) clr.hidden = !answered(q);
   renderBar();
@@ -631,6 +743,8 @@ async function transmit() {
   err.hidden = true;
   const [n] = countFields();
   if (n === 0) { err.textContent = 'Nothing to transmit yet. Answer at least one question.'; err.hidden = false; return; }
+  const blocked = emailBlocker();
+  if (blocked) return stopAtEmail(blocked);
   const { p, missing } = payload();
   if (missing.length) console.warn('No form field for:', missing);
   if (!FORM) return finish(p, true);
@@ -667,13 +781,35 @@ function finish(p, preview) {
 document.addEventListener('input', onInput);
 document.addEventListener('change', (e) => { if (e.target.type === 'radio' || e.target.type === 'checkbox') onInput(e); });
 document.addEventListener('click', (e) => {
+  const fx = e.target.closest('[data-fixemail]');
+  if (fx) {
+    const id = fx.dataset.fixemail;
+    ans[id] = fx.dataset.value; ans[id + '__confirm'] = fx.dataset.value;
+    document.getElementById(id).value = fx.dataset.value;
+    document.getElementById(id + '-confirm').value = fx.dataset.value;
+    showEmail(qs.find((x) => x.id === id));
+    save();
+    document.getElementById(id).focus();
+    return;
+  }
   const t = e.target.closest('[data-go],[data-step],[data-clear]');
   if (!t) return;
   if (t.dataset.go) go(step + Number(t.dataset.go));
   else if (t.dataset.step) go(Number(t.dataset.step));
   else { delete ans[t.dataset.clear]; render(false); }
 });
-document.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.matches('input[type=text]')) e.preventDefault(); });
+document.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.matches('input[type=text],input[type=email]')) e.preventDefault(); });
+document.addEventListener('focusout', (e) => {
+  const id = e.target.dataset.confirm || (e.target.type === 'email' && e.target.dataset.q);
+  if (!id) return;
+  // Judge the pair only once the person has left both boxes.
+  setTimeout(() => {
+    const box = document.querySelector(`[data-email="${id}"]`);
+    if (box && box.contains(document.activeElement)) return;
+    emailTouched.add(id);
+    showEmail(qs.find((x) => x.id === id));
+  }, 0);
+});
 document.addEventListener('submit', (e) => { e.preventDefault(); transmit(); });
 render(false);
 if (Object.keys(ans).length) $('#saved').textContent = 'Draft restored';
