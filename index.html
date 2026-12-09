@@ -565,7 +565,13 @@ function render(focus) {
     '</div><div id="err" class="err" role="alert" hidden></div></form>';
   renderBar();
   save();
-  if (focus) { $('#main h2').focus({ preventScroll: true }); window.scrollTo({ top: $('nav.steps').offsetTop, behavior: 'smooth' }); }
+  if (focus) { $('#main h2').focus({ preventScroll: true }); toSection(); }
+}
+
+// Put the top of the section just under the progress bar. The bar is sticky,
+// so its own offsetTop moves with the scroll; the header's height doesn't.
+function toSection() {
+  window.scrollTo({ top: $('header').offsetHeight, behavior: 'instant' });
 }
 
 function go(n) { step = Math.max(0, Math.min(secs.length - 1, n)); render(true); }
@@ -653,7 +659,7 @@ function finish(p, preview) {
     '</section>';
   $('#bar').innerHTML = ''; $('#where').textContent = preview ? 'Preview' : 'Session closed'; $('#saved').textContent = '';
   $('#main h2').focus({ preventScroll: true });
-  window.scrollTo({ top: $('nav.steps').offsetTop });
+  toSection();
   const back = $('#back');
   if (back) back.onclick = () => render(true);
 }
